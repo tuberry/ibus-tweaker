@@ -85,9 +85,9 @@ class InputMode extends F.Mortal {
         for(let p of this.enumerate(props)) {
             switch(p.propType) {
             case IBus.PropType.NORMAL: // ibus-libpinyin
-            case IBus.PropType.TOGGLE: return p.symbol?.get_text(); // ibus-hangul
-            case IBus.PropType.RADIO: if(p.state) return p.key.split('.').at(-1); break; // ibus-typing-booster
-            case IBus.PropType.MENU: return this.seek(p.subProps); // ibus-typing-booster
+            case IBus.PropType.TOGGLE: return (p.symbol ?? p.label).get_text(); // ibus-hangul
+            case IBus.PropType.RADIO: if(p.state === IBus.PropState.CHECKED) return p.key.slice('InputMode.'.length); break; // ibus-anthy ibus-typing-booster
+            case IBus.PropType.MENU: return this.seek(p.subProps); // ibus-anthy ibus-typing-booster
             }
         }
     }
@@ -95,16 +95,13 @@ class InputMode extends F.Mortal {
     sync(props, mode) {
         for(let p of this.enumerate(props)) {
             switch(p.propType) {
-            case IBus.PropType.NORMAL:
-            case IBus.PropType.TOGGLE: this.activate(p); break;
+            case IBus.PropType.NORMAL: break;
+            case IBus.PropType.RADIO: if(T.xnor(p.key.slice('InputMode.'.length) === mode, p.state === IBus.PropState.CHECKED)) continue; // fall through
+            case IBus.PropType.TOGGLE: p.state = p.state === IBus.PropState.CHECKED ? IBus.PropState.UNCHECKED : IBus.PropState.CHECKED; break;
             case IBus.PropType.MENU: return this.sync(p.subProps, mode);
-            case IBus.PropType.RADIO: if(p.key.endsWith(mode)) this.activate(p); break;
             }
+            IBusManager.activateProperty(p.key, p.state);
         }
-    }
-
-    activate(prop) {
-        IBusManager.activateProperty(prop.key, prop.state ? IBus.PropState.UNCHECKED : IBus.PropState.CHECKED);
     }
 
     toggle(dummy) {
@@ -120,8 +117,7 @@ class InputMode extends F.Mortal {
         ref = (this.wmClass = dummy) ? this : global.display.focusWindow;
         this.wr = new WeakRef(ref || this);
         if(!(win = ref?.wmClass)) return;
-        if(!this.wm.has(ref)) {
-            // this.wm.set(ref, this.mode.getOrInsert(win, [id, mode])); // NOTE: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Map/getOrInsert
+        if(!this.wm.has(ref)) { // this.wm.set(ref, this.mode.getOrInsert(win, [id, mode])); // NOTE: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Map/getOrInsert
             if(!this.mode.has(win)) this.mode.set(win, [id, mode]);
             this.wm.set(ref, this.mode.get(win));
         }
@@ -132,7 +128,7 @@ class InputMode extends F.Mortal {
 
 class FgAttribute extends F.Mortal {
     $bindSettings(set) {
-        this.$set = set.tie(this, [[K.FGC, x => F.Setting.pigment(x)[hub](() => ({to_string: () => ''})).to_string()]]);
+        this.$set = set.tie(this, [[K.FGC, x => F.Setting.pigment(x)[hub](T.nop)?.to_string()]]);
     }
 
     $buildSources() {
