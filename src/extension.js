@@ -2,9 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import St from 'gi://St';
-import Cogl from 'gi://Cogl';
 import IBus from 'gi://IBus';
-import Meta from 'gi://Meta';
 import Pango from 'gi://Pango';
 import Shell from 'gi://Shell';
 import Clutter from 'gi://Clutter';
@@ -22,7 +20,7 @@ import * as F from './fubar.js';
 import {Key as K} from './const.js';
 
 const {_} = F;
-const {$, $_, $$} = T;
+const {$, $_, $$, hub} = T;
 
 const InputManager = Main.panel.statusArea.keyboard._inputSourceManager;
 const IBusManager = InputManager._ibusManager;
@@ -67,13 +65,12 @@ class InputMode extends F.Mortal {
             new F.Source.Handler(this, 'destroy', () => this.save(), global, 'shutdown', () => this.save(), // HACK: workaround for https://gitlab.gnome.org/GNOME/gnome-shell/-/work_items/2621
                 global.display, 'notify::focus-window', GObject.ConnectFlags.AFTER, () => this.toggle(),
                 Main.overview, 'hidden', 'shown', x => this.toggle(x._shown && '$overview')),
-            new F.Source.Injector([ModalDialog.ModalDialog.prototype, {
-                open: (a, f, xs) => { this.toggle('$modal-dialog'); return f.apply(a, xs); },
-                close: (a, f, xs) => { this.toggle(Main.lookingGlass?.isOpen && '$looking-glass'); return f.apply(a, xs); },
-            }, LookingGlass.LookingGlass.prototype, {
-                open: (a, f, xs) => { this.toggle('$looking-glass'); return f.apply(a, xs); },
-                close: (a, f, xs) => { this.toggle(); return f.apply(a, xs); },
-            }], true));
+            new F.Source.Injector(ModalDialog.ModalDialog.prototype,
+                'open', (a, f, xs) => { this.toggle('$modal-dialog'); return f.apply(a, xs); },
+                'close', (a, f, xs) => { this.toggle(Main.lookingGlass?.isOpen && '$looking-glass'); return f.apply(a, xs); },
+                Main.lookingGlass ?? LookingGlass.LookingGlass.prototype,
+                'open', (a, f, xs) => { this.toggle('$looking-glass'); return f.apply(a, xs); },
+                'close', (a, f, xs) => { this.toggle(); return f.apply(a, xs); }));
     }
 
     save() {
@@ -135,14 +132,13 @@ class InputMode extends F.Mortal {
 
 class FgAttribute extends F.Mortal {
     $bindSettings(set) {
-        this.$set = set.tie(this, [[K.FGC, x => (([b, c]) => b && c.to_string())(Cogl.Color.from_string(x))]]);
+        this.$set = set.tie(this, [[K.FGC, x => F.Setting.pigment(x)[hub](() => ({to_string: () => ''})).to_string()]]);
     }
 
     $buildSources() {
-        this.$src = F.Source.tie(this, new F.Source.Injector([
-            IBusArea, {setCandidates: (...xs) => this.setCandidates(...xs)},
-            IBus.LookupTable.prototype, {is_cursor_visible: (a, f, xs) => [f.apply(a, xs), a]},
-        ], true));
+        this.$src = F.Source.tie(this, new F.Source.Injector(
+            IBusArea, 'setCandidates', (...xs) => this.setCandidates(...xs),
+            IBus.LookupTable.prototype, 'is_cursor_visible', (a, f, xs) => [f.apply(a, xs), a]));
     }
 
     setCandidates(a, f, xs) {
@@ -152,24 +148,24 @@ class FgAttribute extends F.Mortal {
         let start = pos - (pos % table.get_page_size());
         for(let n = xs[1].length, i = 0; i < n; i++) {
             let box = IBusArea._candidateBoxes[i];
-            this.sync(box._indexLabel, table.get_label(i));
-            this.sync(box._candidateLabel, table.get_candidate(start + i));
+            this.sync(table.get_label(i), box._indexLabel);
+            this.sync(table.get_candidate(start + i), box._candidateLabel);
         }
     }
 
-    sync(label, ibusText) {
-        let attrs = ibusText?.get_attributes();
+    sync(text, label) {
+        let attrs = text?.get_attributes();
         if(!attrs) return;
         let mark = '';
-        let utf8 = Iterator.from(ibusText.get_text()); // String.slice - UTF-16 & IBus.Text - g_utf8_strlen, so iter codepoints here
+        let utf8 = Iterator.from(text.get_text()); // String.slice - UTF-16 & IBus.Text - g_utf8_strlen, so iter codepoints here
         for(let cursor = 0, i = 0, attr; attr = attrs.get(i); i++) {
             let start = attr.get_start_index();
             if(attr.get_attr_type() !== IBus.AttrType.FOREGROUND || start < cursor) continue;
             let end = attr.get_end_index(),
                 color = this[K.FGC] || `#${attr.get_value().toString(16).padStart(6, '0')}`,
-                text = T.esc(utf8.take(start - cursor).toArray().join('')), // NOTE: https://github.com/tc39/proposal-iterator-join
+                skip = T.esc(utf8.take(start - cursor).toArray().join('')), // NOTE: https://github.com/tc39/proposal-iterator-join
                 span = T.esc(utf8.take((cursor = end) - start).toArray().join(''));
-            mark += `${text}<span fgcolor="${color}">${span}</span>`;
+            mark += `${skip}<span fgcolor="${color}">${span}</span>`;
         }
         if(mark) F.marks(label, mark + T.esc(utf8.toArray().join('')));
     }
@@ -179,23 +175,23 @@ class FontSetting extends F.Mortal {
     $bindSettings(set) {
         let {style} = IBusPopup;
         this.$set = set.tie(this, [[K.FNTS, null, x => this.$src.font.summon(x)]]);
-        this.$src = F.Source.tie(this, {font: new F.Source(() => this.$setup(), () => IBusPopup.set_style(style), true)});
+        this.$src = F.Source.tie(this, {font: new F.Source(() => this.$setup(), () => IBusPopup.set_style(style))});
     }
 
     $setup() {
-        let desc = Pango.FontDescription.from_string(this[K.FNTS]);
-        let weight = T.essay(() => desc.get_weight(), e => parseInt(e.message)); // HACK: workaround for Pango.Weight enumeration exception (eg: 290)
+        let font = Pango.FontDescription.from_string(this[K.FNTS]);
+        let weight = T.essay(() => font.get_weight(), e => parseInt(e.message)); // HACK: workaround for Pango.Weight enumeration exception (eg: 290)
         IBusPopup.set_style(`font-weight: ${weight};
-font-family: "${desc.get_family()}";
-font-style: ${Object.keys(Pango.Style)[desc.get_style()].toLowerCase()};
-font-size: ${desc.get_size() / Pango.SCALE}${desc.get_size_is_absolute() ? 'px' : 'pt'};`);
+font-family: "${font.get_family()}";
+font-style: ${Object.keys(Pango.Style)[font.get_style()].toLowerCase()};
+font-size: ${font.get_size() / Pango.SCALE}${font.get_size_is_absolute() ? 'px' : 'pt'};`);
     }
 }
 
 class PageButton extends F.Mortal { // HACK: workaround for css without `display: none` support
     $buildSources() {
         IBusArea._buttonBox.hide();
-        F.Source.tie(this, new F.Source.Injector([IBusArea._buttonBox, {show: T.nop, hide: T.nop}], true));
+        F.Source.tie(this, new F.Source.Injector(IBusArea._buttonBox, 'show', T.nop, 'hide', T.nop));
     }
 }
 
@@ -211,9 +207,9 @@ class PresetTheme extends F.Mortal {
     }
 
     $buildSources() {
-        F.Source.tie(this, new F.Source.Injector([IBusPopup, {get_theme_node: (...xs) => this.$align(...xs)}], true),
+        F.Source.tie(this, new F.Source.Injector(IBusPopup, 'get_theme_node', (...xs) => this.$align(...xs)),
             new F.Source(() => syncStyleClass(IBusPopup, PopupStyleClass, x => x.replace(/candidate/g, 'ibus-tweaker-candidate')),
-                () => syncStyleClass(IBusPopup[$$].remove_style_class_name(this.dark && [['night']]), PopupStyleClass), true));
+                () => syncStyleClass(IBusPopup[$$].remove_style_class_name(this.dark && [['night']]), PopupStyleClass)));
         this.$update();
     }
 
@@ -277,7 +273,7 @@ class ClipPopup extends BoxPointer.BoxPointer {
 
 class ClipHistory extends F.Mortal {
     static DB = [];
-    static WIDTH = 50; // max display chars
+    static WIDTH = 50; // max width
     static Indices = '1234567890';
 
     static shrink(text, limit = this.WIDTH) {
@@ -313,10 +309,10 @@ class ClipHistory extends F.Mortal {
                 ['previous-page', () => this.navigate(-this[K.CLPS])],
                 ['candidate-clicked', (_a, x) => this.commit(this.addr + x)],
             ])[$$].add_action([new Clutter.ClickGesture()[$].connect('recognize', () => this.$src.box.dispel()),
-                new Clutter.KeyController()[$].connect('key-press', (...xs) => this.$onKeyPress(...xs))])),
-            put = new F.Source.Timer(x => [() => kbd.commit(x, this.focused), 30]),
-            key = new F.Source.Keys(this.$set.hub, K.CKYS, () => this.summon(), true),
+                new Clutter.KeyController()[$].connect('key-press', (...xs) => this.$onKeyPress(...xs))]), false),
+            key = new F.Source.Keys(this.$set.hub, K.CKYS, () => this.summon()),
             csr = new Clutter.Actor({opacity: 0, x: 1, y: 1})[$_](x => Main.uiGroup.add_child(x)), // HACK: workaround for the cursor jumping
+            put = new F.Source(x => new F.Source.Timer(() => kbd.commit(x, this.focused), 30), false),
             dog = new F.Source.Handler(global.display.get_selection(), 'owner-changed', (...xs) => this.$onClipboardChange(...xs));
         this.$src = F.Source.tie(this, {csr, box, put, kbd}, key, dog);
     }
@@ -380,8 +376,7 @@ class ClipHistory extends F.Mortal {
         this.$src.box.summon();
         this.updatePreedit('');
         let {origin: {x, y}, size: {width, height}} = IBusPopup._dummyCursor.get_transformed_extents();
-        let focused = global.display.focus_window?.get_frame_rect().contains_pointf(x, y);
-        if(!(this.focused || focused)) [x, y] = global.get_pointer(), width = height = Meta.prefs_get_cursor_size();
+        if(!this.focused) [x, y, width, height] = F.cursor();
         this.$src.box.hub.summon(this.$src.csr[$].set_position(x, y)[$].set_size(width, height));
     }
 
@@ -446,7 +441,7 @@ class SlugSearch extends F.Mortal {
 
     $buildSources() {
         F.Source.tie(this, new F.Source.Handler(this, Main.overview._overview._controls._appDisplay, 'view-loaded', () => this.$update()),
-            new F.Source.Injector([AppDisplay.AppSearchProvider.prototype, {getInitialResultSet: (...xs) => this.search(...xs)}], true));
+            new F.Source.Injector(AppDisplay.AppSearchProvider.prototype, 'getInitialResultSet', (...xs) => this.search(...xs)));
     }
 
     $buildWidgets(host) {
@@ -461,7 +456,7 @@ class SlugSearch extends F.Mortal {
         this.apps = F.apps().reduce((p, {appInfo: info}) => {
             let name = ['Name', 'GenericName', 'X-GNOME-FullName'].map(x => token(info.get_locale_string(x) ?? ''))[$]
                 .push(SlugSearch.words(info.get_locale_string('Keywords')?.split(';') ?? [], map));
-            if(name.some(x => x.length)) name[0].length || (name[0][0] = info.get_string('Name').toLowerCase()), p.push([info.get_id(), name]);
+            if(name.some(x => x.length)) name[0][0] ??= info.get_string('Name').toLowerCase(), p.push([info.get_id(), name]);
             return p;
         }, []);
     }
@@ -509,8 +504,8 @@ class IBusTweaker extends F.Mortal {
         ];
         this.$set = new F.Setting(gset).tie(this, tweaks.map(([k]) => [k, null, x => this.$src[k].toggle(x)]));
         this.$src = F.Source.tie(this, Object.fromEntries(tweaks.map(([k, v]) => [k, new F.Source(() => new v(this.$set), this[k])])),
-            new F.Source.Injector([IBusPopup, [['_updateVisibility', // HACK: workaround for https://gitlab.gnome.org/GNOME/gnome-shell/-/merge_requests/4264
-                (a, f, xs) => { f.apply(a, xs); if(a.visible) a.get_parent().set_child_above_sibling(a, null); }]]], true));
+            new F.Source.Injector(IBusPopup, '_updateVisibility', // HACK: workaround for https://gitlab.gnome.org/GNOME/gnome-shell/-/merge_requests/4264
+                (a, f, xs) => { f.apply(a, xs); if(a.visible) a.get_parent().set_child_above_sibling(a, null); }));
     }
 }
 
