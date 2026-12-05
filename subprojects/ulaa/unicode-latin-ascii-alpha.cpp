@@ -44,5 +44,6 @@ int main(int argc, char **argv) {
 
   out.write(tb.data(), tb.size());
 
-  println(stderr, "\rulaa > Scanned: {}", ranges::count_if(tb, identity{}));
+  println(stderr, "\rulaa > Scanned: {} runes",
+          ranges::count_if(tb, identity{}));
 }
