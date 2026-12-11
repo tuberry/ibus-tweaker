@@ -42,14 +42,14 @@ const PopupStyleClass = {
     bin: {child: {styleClass: ''}},
     _preeditText: {styleClass: ''},
     _auxText: {styleClass: ''},
-}[$_](x => syncStyleClass(x, IBusPopup, T.id, x));
+}[$_](it => syncStyleClass(it, IBusPopup, T.id, it));
 
 const slugify = (txt, map) => [...txt].map(x => (y => y ? String.fromCodePoint(y) : x)(map[x.codePointAt(0)])).join('');
 const charmap = () => T.fopen('resource:///org/gnome/shell/extensions/ibus-tweaker/alpha.txt').load_bytes(null)[0].get_data();
 
-function syncStyleClass(aim, src, func = T.id, tpl = PopupStyleClass) {
-    return T.Y(f => (a, b, c) => Object.keys(c).forEach(k => typeof c[k] === 'object'
-        ? a[k] && f(a[k], b[k], c[k]) : k === 'styleClass' && (a[k] = func(b[k]))))(aim, src, tpl);
+function syncStyleClass(target, source, revise = T.id, schema = PopupStyleClass) {
+    return T.Y(f => (t, s, c) => Object.keys(c).forEach(k => typeof c[k] === 'object'
+        ? t[k] && f(t[k], s[k], c[k]) : k === 'styleClass' && (t[k] = revise(s[k]))))(target, source, schema);
 }
 
 class InputMode extends F.Mortal {
@@ -57,7 +57,7 @@ class InputMode extends F.Mortal {
     wr = new WeakRef(this);
 
     $bindSettings(set) {
-        this.$set = set.tie(this, [[['mode', K.IPMS], x => new Map(Object.entries(x)), null, true]]);
+        this.$set = set.tie(this, [[['mode', K.IPMS], x => new Map(Object.entries(x)), false]]);
     }
 
     $buildSources() {
@@ -245,10 +245,10 @@ class ClipPopup extends BoxPointer.BoxPointer {
     }
 
     $buildWidgets(page, hooks) {
-        let box = new St.BoxLayout({orientation: Clutter.Orientation.VERTICAL})[$_](w => this.bin.set_child(w));
-        let hbox = new St.BoxLayout()[$_](w => box.add_child(w));
-        [this._preeditText, this._auxText] = [true, false].map(x => new St.Label({visible: true, xExpand: x, opacity: x ? 255 : 160})[$_](w => hbox.add_child(w)));
-        this._candidateArea = new IBusArea.constructor()[$$].connect(hooks)[$_](w => box.add_child(w));
+        let box = new St.BoxLayout({orientation: Clutter.Orientation.VERTICAL})[$_](it => this.bin.set_child(it));
+        let hbox = new St.BoxLayout()[$_](it => box.add_child(it));
+        [this._preeditText, this._auxText] = [true, false].map(x => new St.Label({visible: true, xExpand: x, opacity: x ? 255 : 160})[$_](it => hbox.add_child(it)));
+        this._candidateArea = new IBusArea.constructor()[$$].connect(hooks)[$_](it => box.add_child(it));
         syncStyleClass(this[$].set_style(`max-width: ${ClipHistory.WIDTH / 2}em; ${IBusPopup.style ?? ''}`), IBusPopup);
         if(page) this._candidateArea._buttonBox[$].hide().set({show: T.nop, hide: T.nop});
         else this._candidateArea.setOrientation(IBus.Orientation.VERTICAL);
@@ -307,7 +307,7 @@ class ClipHistory extends F.Mortal {
             ])[$$].add_action([new Clutter.ClickGesture()[$].connect('recognize', () => this.$src.box.dispel()),
                 new Clutter.KeyController()[$].connect('key-press', (...xs) => this.$onKeyPress(...xs))]), false),
             key = new F.Source.Keys(this.$set.hub, K.CKYS, () => this.summon()),
-            csr = new Clutter.Actor({opacity: 0, x: 1, y: 1})[$_](x => Main.uiGroup.add_child(x)), // HACK: workaround for the cursor jumping
+            csr = new Clutter.Actor({opacity: 0, x: 1, y: 1})[$_](it => Main.uiGroup.add_child(it)), // HACK: workaround for the cursor jumping
             put = new F.Source(x => new F.Source.Timer(() => kbd.commit(x, this.focused), 30), false),
             dog = new F.Source.Handler(global.display.get_selection(), 'owner-changed', (...xs) => this.$onClipboardChange(...xs));
         this.$src = F.Source.tie(this, {csr, box, put, kbd}, key, dog);
@@ -333,7 +333,7 @@ class ClipHistory extends F.Mortal {
             } else if(index > 0) {
                 db.unshift(...db.splice(index, 1));
             }
-        }).catch(T.nop);
+        });
     }
 
     $onKeyPress(actor) {
@@ -435,9 +435,17 @@ class ClipHistory extends F.Mortal {
 class SlugSearch extends F.Mortal {
     static words = (xs, m) => xs.flatMap(x => x && /[^\p{ASCII}]/u.test(x) ? [slugify(x, m)] : []);
 
+    static * apps() {
+        let appDisplay = Main.overview._overview._controls._appDisplay;
+        yield* Object.values(appDisplay._appFavorites.getFavoriteMap());
+        for(let item of appDisplay.getAllItems()) item.view ? yield* item.view.getAllItems().values().map(x => x.app) : yield item.app;
+    }
+
     $buildSources() {
-        F.Source.tie(this, new F.Source.Handler(this, Main.overview._overview._controls._appDisplay, 'view-loaded', () => this.$update()),
-            new F.Source.Injector(AppDisplay.AppSearchProvider.prototype, 'getInitialResultSet', (...xs) => this.search(...xs)));
+        let idle = new F.Source.Idle(() => this.$update()), // HACK: debounce for https://gitlab.gnome.org/GNOME/gnome-shell/-/work_items/9581
+            load = new F.Source.Handler(this, Main.overview._overview._controls._appDisplay, 'view-loaded', () => idle.revive()),
+            seek = new F.Source.Injector(AppDisplay.AppSearchProvider.prototype, 'getInitialResultSet', (...xs) => this.search(...xs));
+        F.Source.tie(this, idle, load, seek);
     }
 
     $buildWidgets(host) {
@@ -449,7 +457,7 @@ class SlugSearch extends F.Mortal {
     $update(map = charmap()) {
         let split = new Intl.Segmenter(undefined, {granularity: 'word'}); // HACK: workaround for false negative isWordLike in CJK, https://bugzilla.mozilla.org/show_bug.cgi?id=1891736
         let token = x => Array.from(split.segment(x), ({isWordLike: w, segment: s}) => w || /[\p{L}\p{N}_]/u.test(s) ? [slugify(s, map)] : []).flat();
-        this.apps = F.apps().reduce((p, {appInfo: info}) => {
+        this.apps = SlugSearch.apps().reduce((p, {appInfo: info}) => {
             let name = ['Name', 'GenericName', 'X-GNOME-FullName'].map(x => token(info.get_locale_string(x) ?? ''))[$]
                 .push(SlugSearch.words(info.get_locale_string('Keywords')?.split(';') ?? [], map));
             if(name.some(x => x.length)) name[0][0] ??= info.get_string('Name').toLowerCase(), p.push([info.get_id(), name]);
@@ -481,7 +489,7 @@ class SlugSearch extends F.Mortal {
         return items.flatMap(xs => xs.reduce((p, [id, ws]) => {
             i = Infinity;
             if(terms.every(t => ws.findIndex(w => (k = this.index(t, w)) >= 0)[$_](
-                x => { if(x < i) i = x, j = k; }) >= 0)) (p[i] ??= []).push([id, j]);
+                it => { if(it < i) i = it, j = k; }) >= 0)) (p[i] ??= []).push([id, j]);
             return p;
         }, []).reduce((p, x) => (x && x.sort(([a, m], [b, n]) => usage.compare(a, b) || m - n).forEach(([y]) => p.push(y)), p), []));
     }
